@@ -749,8 +749,9 @@ class TrayIcon:
         """
         logging.info("Update next break information")
         self.date_time = dateTime
-        self.update_menu()
-        self.update_tooltip()
+        if self.active:
+            self.update_menu()
+            self.update_tooltip()
 
     def get_next_break_time(self):
         if not (self.has_breaks() and self.active and self.date_time):
@@ -848,6 +849,7 @@ class TrayIcon:
 
             self.sni_service.set_icon("io.github.slgobinath.SafeEyes-enabled")
             self.update_menu()
+            self.update_tooltip()
 
     def __resume(self):
         """Reenable Safe Eyes after the given timeout."""
