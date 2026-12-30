@@ -352,5 +352,12 @@
         </child>
       </object>
     </child>
+    <child type="titlebar">
+      <object class="GtkHeaderBar" id="header_bar">
+        <property name="show-title-buttons">1</property>
+        <!-- Phosh hides the close button by default, so request it explicitly -->
+        <property name="decoration-layout">:close</property>
+      </object>
+    </child>
   </template>
 </interface>
