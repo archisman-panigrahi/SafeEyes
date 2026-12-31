@@ -28,11 +28,11 @@ from safeeyes.configuration import Config
 from safeeyes.context import Context
 from safeeyes.model import Break, TrayAction
 from safeeyes.translations import translate as _
+from safeeyes.x11 import X11Connection
 
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk
 from gi.repository import GdkPixbuf
-from gi.repository import GdkX11
 from gi.repository import Gtk
 
 BREAK_SCREEN_GLADE = os.path.join(utility.BIN_DIRECTORY, "glade/break_screen.glade")
@@ -55,7 +55,7 @@ class BreakScreen:
     ):
         self.application = application
         self.context = context
-        self.x11_display = None
+        self.x11: typing.Optional[X11Connection] = None
         self.enable_postpone = False
         self.enable_shortcut = False
         self.is_pretified = False
@@ -76,9 +76,10 @@ class BreakScreen:
         self.keyboard_regrab_interval = 1.0
 
         if not self.context.is_wayland:
-            import Xlib.display
-
-            self.x11_display = Xlib.display.Display()
+            try:
+                self.x11 = X11Connection()
+            except OSError:
+                logging.exception("Unable to lock the keyboard during breaks")
 
     def initialize(self, config: Config) -> None:
         """Initialize the internal properties from configuration."""
@@ -208,11 +209,10 @@ class BreakScreen:
                 self.fade_in_break_screen_duration,
             )
 
-            if self.context.is_wayland:
-                # Note: in theory, this could also be used on X11
-                # however, that already has its own implementation below
+            if self.x11 is None:
+                # On X11, the keyboard lock handles the shortcuts
                 controller = Gtk.EventControllerKey()
-                controller.connect("key_pressed", self.on_key_pressed_wayland)
+                controller.connect("key_pressed", self.on_key_pressed)
                 controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
                 window.add_controller(controller)
 
@@ -257,48 +257,20 @@ class BreakScreen:
 
     def __window_set_keep_above_x11(self, window: "BreakScreenWindow") -> None:
         """Use EWMH hints to keep window above and on all desktops."""
-        if self.x11_display is None:
+        if self.x11 is None:
             return
 
-        import Xlib
-
-        NET_WM_STATE = self.x11_display.intern_atom("_NET_WM_STATE")
-        NET_WM_STATE_ABOVE = self.x11_display.intern_atom("_NET_WM_STATE_ABOVE")
-        NET_WM_STATE_STICKY = self.x11_display.intern_atom("_NET_WM_STATE_STICKY")
-
-        # To change the _NET_WM_STATE, we cannot simply set the
-        # property - we must send a ClientMessage event
-        # See https://specifications.freedesktop.org/wm-spec/1.3/ar01s05.html#id-1.6.8
-        root_window = self.x11_display.screen().root
+        # Not available if GTK is built without X11 support
+        from gi.repository import GdkX11
 
         surface = window.get_surface()
 
         if surface is None or not isinstance(surface, GdkX11.X11Surface):
             return
 
-        xid = GdkX11.X11Surface.get_xid(surface)
-
-        root_window.send_event(
-            Xlib.protocol.event.ClientMessage(
-                window=xid,
-                client_type=NET_WM_STATE,
-                data=(
-                    32,
-                    [
-                        1,  # _NET_WM_STATE_ADD
-                        NET_WM_STATE_ABOVE,
-                        NET_WM_STATE_STICKY,  # other property
-                        1,  # source indication
-                        0,  # must be 0
-                    ],
-                ),
-            ),
-            event_mask=(
-                Xlib.X.SubstructureRedirectMask | Xlib.X.SubstructureNotifyMask
-            ),
+        self.x11.change_wm_state(
+            surface.get_xid(), True, "_NET_WM_STATE_ABOVE", "_NET_WM_STATE_STICKY"
         )
-
-        self.x11_display.sync()
 
     def release_keyboard(self) -> None:
         """Release the X11 keyboard grab and wait until it is released."""
@@ -342,11 +314,9 @@ class BreakScreen:
 
         (X11 only)
         """
-        x11_display = self.x11_display
-        if x11_display is None:
+        x11 = self.x11
+        if x11 is None:
             return
-
-        from Xlib import X
 
         if wait_for_grab:
             if self._keyboard_release_event.wait(self.keyboard_regrab_delay):
@@ -354,50 +324,30 @@ class BreakScreen:
 
         logging.info("Lock the keyboard")
 
-        # Grab the keyboard
-        root = x11_display.screen().root
-        root.change_attributes(event_mask=X.KeyPressMask | X.KeyReleaseMask)
-        if wait_for_grab:
-            while (
-                root.grab_keyboard(
-                    True, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime
-                )
-                != X.GrabSuccess
-            ):
-                if self._keyboard_release_event.wait(self.keyboard_regrab_interval):
-                    return
-        else:
-            root.grab_keyboard(True, X.GrabModeAsync, X.GrabModeAsync, X.CurrentTime)
-        x11_display.flush()
+        while not x11.grab_keyboard() and wait_for_grab:
+            if self._keyboard_release_event.wait(self.keyboard_regrab_interval):
+                return
 
         try:
             # Consume keyboard events
             while not self._keyboard_release_event.is_set():
-                if x11_display.pending_events() > 0:
-                    # Avoid waiting for next event by checking pending events
-                    event = x11_display.next_event()
-                    if self.enable_shortcut and event.type == X.KeyPress:
-                        if (
-                            event.detail == self.keycode_shortcut_skip
-                            and self.show_skip_button
-                        ):
-                            utility.execute_main_thread(lambda: self.skip_break())
-                            break
-                        elif (
-                            event.detail == self.keycode_shortcut_postpone
-                            and self.show_postpone_button
-                        ):
-                            utility.execute_main_thread(lambda: self.postpone_break())
-                            break
-                else:
+                keycode = x11.next_key_press()
+                if keycode is None:
                     self._keyboard_release_event.wait(1)
+                elif self.enable_shortcut:
+                    if keycode == self.keycode_shortcut_skip and self.show_skip_button:
+                        utility.execute_main_thread(lambda: self.skip_break())
+                        break
+                    elif (
+                        keycode == self.keycode_shortcut_postpone
+                        and self.show_postpone_button
+                    ):
+                        utility.execute_main_thread(lambda: self.postpone_break())
+                        break
         finally:
-            x11_display.ungrab_keyboard(X.CurrentTime)
-            x11_display.sync()
+            x11.ungrab_keyboard()
 
-    def on_key_pressed_wayland(
-        self, event_controller_key, keyval, keycode, state
-    ) -> bool:
+    def on_key_pressed(self, event_controller_key, keyval, keycode, state) -> bool:
         if self.enable_shortcut:
             if keyval == Gdk.KEY_space and self.show_postpone_button:
                 self.postpone_break()

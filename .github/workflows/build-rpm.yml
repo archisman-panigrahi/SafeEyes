@@ -30,7 +30,7 @@ jobs:
           dnf -y install \
             rpm-build rpmdevtools pyproject-rpm-macros \
             python3-devel python3-pip python3-setuptools python3-wheel \
-            python3-gobject python3-babel python3-packaging python3-xlib \
+            python3-gobject python3-babel python3-packaging \
             python3-croniter python3-pywayland \
             cairo-gobject-devel gobject-introspection-devel \
             gtk4 libnotify desktop-file-utils gettext curl

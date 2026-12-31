@@ -41,7 +41,6 @@ BuildRequires: python3-croniter
 # Runtime requirements from pyproject.toml (auto-detected at build time);
 # declared explicitly so local builds check them up front.
 BuildRequires: python3-babel
-BuildRequires: python3-xlib
 
 
 # Fill in the actual package description to submit package to Fedora

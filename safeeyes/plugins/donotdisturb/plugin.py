@@ -18,6 +18,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Skip Fullscreen plugin skips the break if the active window is fullscreen."""
 
+import contextlib
 import os
 import logging
 import subprocess
@@ -27,6 +28,7 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio
 from safeeyes import utility
+from safeeyes.x11 import X11Connection
 
 context = None
 skip_break_window_classes: list[str] = []
@@ -62,49 +64,31 @@ def is_active_window_skipped_xorg(pre_break):
     """
     logging.info("Searching for full-screen application")
 
-    import Xlib
+    try:
+        connection = X11Connection()
+    except OSError:
+        logging.exception("Unable to search for full-screen application")
+        return False
 
-    def get_window_property(window, prop, proptype):
-        result = window.get_full_property(prop, proptype)
-        if result:
-            return result.value
+    with contextlib.closing(connection) as x11:
+        # Empty or 0 if there is no active window, or if the window manager does not
+        # use EWMH hints
+        active_window = next(
+            iter(x11.get_property_ids(x11.root, "_NET_ACTIVE_WINDOW")), 0
+        )
+        if not active_window:
+            return False
 
-        return None
-
-    def get_active_window(x11_display):
-        """Get active window using EWMH hints.
-
-        Returns None if there is no active window.
-        This always returns None if the window manager does not use EWMH hints.
-        However, GTK3 also used this method to get the active window.
-        """
-        root = x11_display.screen().root
-        NET_ACTIVE_WINDOW = x11_display.intern_atom("_NET_ACTIVE_WINDOW")
-
-        active_windows = get_window_property(root, NET_ACTIVE_WINDOW, Xlib.Xatom.WINDOW)
-        if active_windows and active_windows[0]:
-            active_window = active_windows[0]
-            return x11_display.create_resource_object("window", active_window)
-        return None
-
-    x11_display = Xlib.display.Display()
-
-    active_window = get_active_window(x11_display)
-
-    if active_window:
-        NET_WM_STATE = x11_display.intern_atom("_NET_WM_STATE")
-        NET_WM_STATE_FULLSCREEN = x11_display.intern_atom("_NET_WM_STATE_FULLSCREEN")
-
-        props = get_window_property(active_window, NET_WM_STATE, Xlib.Xatom.ATOM)
-        is_fullscreen = props and NET_WM_STATE_FULLSCREEN in props.tolist()
-
-        process_names = active_window.get_wm_class()
-
+        is_fullscreen = x11.get_atom(
+            "_NET_WM_STATE_FULLSCREEN"
+        ) in x11.get_property_ids(active_window, "_NET_WM_STATE")
         if is_fullscreen:
             logging.info("fullscreen window found")
 
-        if process_names:
-            process_name = process_names[1].lower()
+        # WM_CLASS consists of the null-terminated instance and class names
+        process_names = x11.get_property(active_window, "WM_CLASS").split(b"\0")
+        if len(process_names) > 1:
+            process_name = process_names[1].decode("latin-1").lower()
             if _window_class_matches(process_name, skip_break_window_classes):
                 logging.info("found uninterruptible window")
                 return True
@@ -112,46 +96,12 @@ def is_active_window_skipped_xorg(pre_break):
                 logging.info("found interruptible window")
                 if is_fullscreen and unfullscreen_allowed and not pre_break:
                     logging.info("interrupting interruptible window")
-                    try:
-                        # To change the fullscreen state, we cannot simply set the
-                        # property - we must send a ClientMessage event
-                        # See https://specifications.freedesktop.org/wm-spec/1.3/ar01s05.html#id-1.6.8
-                        root_window = x11_display.screen().root
-
-                        cm_event = Xlib.protocol.event.ClientMessage(
-                            window=active_window,
-                            client_type=NET_WM_STATE,
-                            data=(
-                                32,
-                                [
-                                    0,  # _NET_WM_STATE_REMOVE
-                                    NET_WM_STATE_FULLSCREEN,
-                                    0,  # other property, must be 0
-                                    1,  # source indication
-                                    0,  # must be 0
-                                ],
-                            ),
-                        )
-
-                        mask = (
-                            Xlib.X.SubstructureRedirectMask
-                            | Xlib.X.SubstructureNotifyMask
-                        )
-
-                        root_window.send_event(cm_event, event_mask=mask)
-
-                        x11_display.sync()
-
-                    except BaseException as e:
-                        logging.error(
-                            "Error in unfullscreen the window " + process_name,
-                            exc_info=e,
-                        )
+                    x11.change_wm_state(
+                        active_window, False, "_NET_WM_STATE_FULLSCREEN"
+                    )
                 return False
 
         return is_fullscreen
-
-    return False
 
 
 def is_idle_inhibited_gnome():
