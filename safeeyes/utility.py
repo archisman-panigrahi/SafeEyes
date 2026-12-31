@@ -489,62 +489,55 @@ def cleanup_old_user_stylesheet():
             )
 
 
+def __initialize_desktop_entry(system_file: str, applications_dir_path: str) -> None:
+    """Link the desktop entry into the user's applications, if it is needed."""
+    file_name = os.path.basename(system_file)
+    desktop_entry = os.path.join(applications_dir_path, file_name)
+
+    # Flatpak exports the desktop entries itself, and a link into the sandbox would be
+    # broken on the host.
+    if is_flatpak() or os.path.exists(
+        os.path.join(sys.prefix, "share/applications", file_name)
+    ):
+        # Delete links left behind by past runs. They take precedence over the installed
+        # desktop entry, so a broken one (e.g. after a Python upgrade) hides Safe Eyes
+        # from the desktop. GNOME then cannot remember the permission to inhibit
+        # shortcuts, and asks for it on every break.
+        # Leave anything that was not created by Safe Eyes alone.
+        if os.path.islink(desktop_entry) and os.readlink(desktop_entry).endswith(
+            os.path.join("safeeyes/platform", file_name)
+        ):
+            logging.debug(f"Delete leftover desktop entry link at {desktop_entry}")
+            delete(desktop_entry)
+        return
+
+    # Create the folder if not exist
+    mkdir(applications_dir_path)
+
+    # Remove existing file
+    delete(desktop_entry)
+
+    # Create a link
+    logging.debug(f"Create desktop entry at {desktop_entry}")
+    try:
+        os.symlink(system_file, desktop_entry)
+    except OSError:
+        logging.error("Failed to create desktop entry at %s" % desktop_entry)
+
+
 def initialize_platform():
     """Copy icons and generate desktop entries."""
     logging.debug("Initialize the platform")
 
     applications_dir_path = os.path.join(HOME_DIRECTORY, ".local/share/applications")
     icons_dir_path = os.path.join(HOME_DIRECTORY, ".local/share/icons")
-    desktop_entry = os.path.join(
-        applications_dir_path, "io.github.slgobinath.SafeEyes.desktop"
-    )
-    settings_desktop_entry = os.path.join(
-        applications_dir_path, "io.github.slgobinath.SafeEyes.Settings.desktop"
-    )
 
     # Create the folder if not exist
     mkdir(icons_dir_path)
 
-    # Create a desktop entry
-    if not os.path.exists(
-        os.path.join(
-            sys.prefix, "share/applications/io.github.slgobinath.SafeEyes.desktop"
-        )
-    ):
-        # Create the folder if not exist
-        mkdir(applications_dir_path)
-
-        # Remove existing file
-        delete(desktop_entry)
-
-        # Create a link
-        logging.debug(f"Create desktop entry at {desktop_entry}")
-        try:
-            os.symlink(SYSTEM_DESKTOP_FILE, desktop_entry)
-        except OSError:
-            logging.error("Failed to create desktop entry at %s" % desktop_entry)
-
-    # Create a desktop entry for the settings
-    if not os.path.exists(
-        os.path.join(
-            sys.prefix,
-            "share/applications/io.github.slgobinath.SafeEyes.Settings.desktop",
-        )
-    ):
-        # Create the folder if not exist
-        mkdir(applications_dir_path)
-
-        # Remove existing file
-        delete(settings_desktop_entry)
-
-        # Create a link
-        logging.debug(f"Create desktop entry at {settings_desktop_entry}")
-        try:
-            os.symlink(SYSTEM_SETTINGS_DESKTOP_FILE, settings_desktop_entry)
-        except OSError:
-            logging.error(
-                "Failed to create desktop entry at %s" % settings_desktop_entry
-            )
+    # Create the desktop entries
+    for system_file in (SYSTEM_DESKTOP_FILE, SYSTEM_SETTINGS_DESKTOP_FILE):
+        __initialize_desktop_entry(system_file, applications_dir_path)
 
     # Add links for all icons
     for path, _dirnames, filenames in os.walk(SYSTEM_ICONS):
